@@ -1,10 +1,15 @@
+import re
 from http import HTTPStatus
-import sqlite3
-from pathlib import Path
+from urllib.parse import unquote
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 from starlette.responses import Response
 
-from fastapi import FastAPI, HTTPException
-
+from database import get_session
+from models import Livro
 from schemas import (
     LivroList,
     LivroPublic,
@@ -14,14 +19,9 @@ from schemas import (
 
 app = FastAPI()
 
-import re
-from urllib.parse import unquote
-from fastapi.responses import JSONResponse
-
 
 @app.middleware("http")
 async def waf(request, call_next):
-
     conteudo = unquote(
         request.url.path + "?" + request.url.query
     ).lower()
@@ -46,11 +46,11 @@ async def waf(request, call_next):
 
     return await call_next(request)
 
+
 # DLP - Data Loss Prevention
 
 @app.middleware("http")
 async def dlp(request, call_next):
-
     response = await call_next(request)
 
     # Capturar o conteúdo da resposta
@@ -77,11 +77,11 @@ async def dlp(request, call_next):
     headers = {
         chave: valor
         for chave, valor in response.headers.items()
-        if chave.lower() not in (
+        if chave.lower() not in {
             "content-length",
             "content-encoding",
             "transfer-encoding"
-        )
+        }
     }
 
     return Response(
@@ -90,48 +90,6 @@ async def dlp(request, call_next):
         headers=headers,
         media_type=response.media_type
     )
-
-import sqlite3
-
-conn = sqlite3.connect("biblioteca.db")
-
-conn.execute("""
-CREATE TABLE IF NOT EXISTS livros (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    titulo TEXT NOT NULL,
-    autor TEXT NOT NULL,
-    isbn TEXT NOT NULL,
-    ano_publicacao INTEGER NOT NULL
-)
-""")
-
-conn.commit()
-conn.close()
-
-# Caminho do banco de dados
-DB = Path(__file__).with_name('biblioteca.db')
-
-
-# Conectar ao banco
-def conectar():
-    return sqlite3.connect(DB)
-
-
-# Criar tabela automaticamente
-def criar_tabela():
-    with conectar() as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS livros (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                titulo TEXT NOT NULL,
-                autor TEXT NOT NULL,
-                isbn TEXT NOT NULL,
-                ano_publicacao INTEGER NOT NULL
-            )
-        """)
-
-
-criar_tabela()
 
 
 @app.get('/', status_code=HTTPStatus.OK, response_model=Message)
@@ -145,125 +103,65 @@ def read_root():
     status_code=HTTPStatus.CREATED,
     response_model=LivroPublic,
 )
-def create_livro(livro: LivroSchema):
-    with conectar() as conn:
-        cursor = conn.execute(
-            """
-            INSERT INTO livros (titulo, autor, isbn, ano_publicacao)
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                livro.titulo,
-                livro.autor,
-                livro.isbn,
-                livro.ano_publicacao,
-            ),
-        )
-
-        livro_id = cursor.lastrowid
-
-        resultado = conn.execute(
-            'SELECT * FROM livros WHERE id = ?',
-            (livro_id,),
-        ).fetchone()
-
-    return LivroPublic(
-        id=resultado[0],
-        titulo=resultado[1],
-        autor=resultado[2],
-        isbn=resultado[3],
-        ano_publicacao=resultado[4],
-    )
+def create_livro(livro: LivroSchema, session: Session = Depends(get_session)):
+    db_livro = Livro(**livro.model_dump())
+    session.add(db_livro)
+    session.commit()
+    session.refresh(db_livro)
+    return db_livro
 
 
 # Listar livros
 @app.get('/livros/', response_model=LivroList)
-def read_livros():
-    with conectar() as conn:
-        conn.row_factory = sqlite3.Row
-        livros = conn.execute(
-            'SELECT * FROM livros'
-        ).fetchall()
-
-    return LivroList(livros=[dict(livro) for livro in livros])
+def read_livros(session: Session = Depends(get_session)):
+    livros = session.scalars(select(Livro)).all()
+    return LivroList(livros=livros)
 
 
 # Consultar livro por ID
 @app.get('/livros/{livro_id}', response_model=LivroPublic)
-def read_livro(livro_id: int):
-    with conectar() as conn:
-        livro = conn.execute(
-            'SELECT * FROM livros WHERE id = ?',
-            (livro_id,),
-        ).fetchone()
-
+def read_livro(livro_id: int, session: Session = Depends(get_session)):
+    livro = session.get(Livro, livro_id)
     if livro is None:
         raise HTTPException(
             status_code=HTTPStatus.NOT_FOUND,
             detail='Livro não encontrado',
         )
 
-    return LivroPublic(
-        id=livro[0],
-        titulo=livro[1],
-        autor=livro[2],
-        isbn=livro[3],
-        ano_publicacao=livro[4],
-    )
+    return livro
 
 
 # Atualizar livro
 @app.put('/livros/{livro_id}', response_model=LivroPublic)
-def update_livro(livro_id: int, livro: LivroSchema):
-    with conectar() as conn:
-        cursor = conn.execute(
-            """
-            UPDATE livros
-            SET titulo = ?, autor = ?, isbn = ?, ano_publicacao = ?
-            WHERE id = ?
-            """,
-            (
-                livro.titulo,
-                livro.autor,
-                livro.isbn,
-                livro.ano_publicacao,
-                livro_id,
-            ),
+def update_livro(
+    livro_id: int,
+    livro: LivroSchema,
+    session: Session = Depends(get_session),
+):
+    db_livro = session.get(Livro, livro_id)
+    if db_livro is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Livro não encontrado',
         )
 
-        if cursor.rowcount == 0:
-            raise HTTPException(
-                status_code=HTTPStatus.NOT_FOUND,
-                detail='Livro não encontrado',
-            )
-
-        resultado = conn.execute(
-            'SELECT * FROM livros WHERE id = ?',
-            (livro_id,),
-        ).fetchone()
-
-    return LivroPublic(
-        id=resultado[0],
-        titulo=resultado[1],
-        autor=resultado[2],
-        isbn=resultado[3],
-        ano_publicacao=resultado[4],
-    )
+    for campo, valor in livro.model_dump().items():
+        setattr(db_livro, campo, valor)
+    session.commit()
+    session.refresh(db_livro)
+    return db_livro
 
 
 # Deletar livro
 @app.delete('/livros/{livro_id}', response_model=Message)
-def delete_livro(livro_id: int):
-    with conectar() as conn:
-        cursor = conn.execute(
-            'DELETE FROM livros WHERE id = ?',
-            (livro_id,),
+def delete_livro(livro_id: int, session: Session = Depends(get_session)):
+    livro = session.get(Livro, livro_id)
+    if livro is None:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_FOUND,
+            detail='Livro não encontrado',
         )
 
-        if cursor.rowcount == 0:
-            raise HTTPException(
-                status_code=HTTPStatus.NOT_FOUND,
-                detail='Livro não encontrado',
-            )
-
+    session.delete(livro)
+    session.commit()
     return Message(message='Livro deletado')

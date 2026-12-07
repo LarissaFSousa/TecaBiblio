@@ -6,7 +6,10 @@ description = "API para gerenciamento de biblioteca"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "alembic",
     "fastapi[standard]",
+    "python-dotenv",
+    "sqlalchemy",
 ]
 
 [dependency-groups]

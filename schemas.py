@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class Message(BaseModel):
@@ -13,6 +13,8 @@ class LivroSchema(BaseModel):
 
 
 class LivroPublic(LivroSchema):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
 
 
