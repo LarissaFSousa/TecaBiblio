@@ -20,7 +20,7 @@ depends_on: Union[str, Sequence[str], None] = None
 def upgrade() -> None:
     op.create_table(
         'livros',
-        sa.Column('id', sa.Integer(), nullable=True),
+        sa.Column('id', sa.Integer(), nullable=False),
         sa.Column('titulo', sa.Text(), nullable=False),
         sa.Column('autor', sa.Text(), nullable=False),
         sa.Column('isbn', sa.Text(), nullable=False),
